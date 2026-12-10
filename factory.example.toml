@@ -1,0 +1,12 @@
+# Пустой список позволяет запустить MCP и проверить подключение до выбора проекта.
+[projects]
+
+# Для разработки раскомментируйте секцию в своей копии конфигурации.
+# [projects.app]
+# repo = "/absolute/path/to/local/git-repo"
+# base = "main"
+# coder = ["hermes", "-p", "coder_agent", "-z", "FACTORY_V2_CODER. Implement the brief supplied on stdin."]
+# reviewer = ["hermes", "-p", "pr-reviewer", "-z", "FACTORY_V2_REVIEW. Review the brief, SHA and diff supplied on stdin. Return only the requested JSON."]
+# checks = [["python", "-m", "unittest", "discover", "-s", "tests"]]
+# rounds = 3
+# minutes = 30

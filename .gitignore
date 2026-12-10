@@ -1,0 +1,6 @@
+.venv/
+__pycache__/
+.factory/
+*.egg-info/
+build/
+factory.local.toml

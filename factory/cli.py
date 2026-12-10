@@ -1,0 +1,55 @@
+import argparse
+import asyncio
+import os
+import socket
+import sqlite3
+import threading
+from contextlib import closing
+from pathlib import Path
+
+import uvicorn
+
+from .board import Board
+from .server import application, bridge
+from .worker import load_projects, work
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Development factory runner and MCP client bridge")
+    modes = parser.add_subparsers(dest="mode", required=True)
+    serve = modes.add_parser("serve")
+    serve.add_argument("--config", type=Path, required=True)
+    serve.add_argument("--state", type=Path, required=True)
+    serve.add_argument("--port", type=int, default=8765)
+    stdio = modes.add_parser("stdio")
+    stdio.add_argument("--url", default="http://127.0.0.1:8765/mcp")
+    args = parser.parse_args()
+    token = os.environ.get("FACTORY_TOKEN", "")
+    if len(token) < 32 or not token.isascii() or not token.isalnum():
+        parser.error("Set FACTORY_TOKEN to a random alphanumeric secret (32+ characters)")
+    if args.mode == "stdio":
+        asyncio.run(bridge(args.url, token))
+        return
+    projects = load_projects(args.config.resolve())
+    root = args.state.resolve()
+    if any(root.is_relative_to(project["repo"]) for project in projects.values()):
+        parser.error("The state directory must be outside every target repository")
+    root.mkdir(parents=True, exist_ok=True)
+    # Hold a separate OS-backed lock throughout the runner lifetime, including recovery.
+    with closing(sqlite3.connect(root / "runner.lock.db", timeout=0)) as lock, socket.socket() as sock:
+        try:
+            lock.execute("BEGIN EXCLUSIVE")
+        except sqlite3.OperationalError as exc:
+            parser.error(f"Cannot acquire runner lock: {exc}")
+        sock.bind(("127.0.0.1", args.port))
+        board = Board(root / "state.db")
+        board.recover()
+        stop = threading.Event()
+        thread = threading.Thread(target=work, args=(board, projects, root, stop))
+        thread.start()
+        try:
+            app = application(board, projects, token)
+            uvicorn.Server(uvicorn.Config(app, access_log=False)).run(sockets=[sock])
+        finally:
+            stop.set()
+            thread.join()
