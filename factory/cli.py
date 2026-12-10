@@ -14,6 +14,24 @@ from .server import application, bridge
 from .worker import load_projects, work
 
 
+class RunnerServer(uvicorn.Server):
+    def __init__(self, app, stop, worker):
+        super().__init__(uvicorn.Config(app, access_log=False))
+        self.stop_worker = stop
+        self.worker = worker
+
+    def handle_exit(self, sig, frame):
+        self.stop_worker.set()
+        super().handle_exit(sig, frame)
+
+    async def shutdown(self, sockets=None):
+        self.stop_worker.set()
+        try:
+            await super().shutdown(sockets)
+        finally:
+            await asyncio.to_thread(self.worker.join)
+
+
 def main():
     parser = argparse.ArgumentParser(description="Development factory runner and MCP client bridge")
     modes = parser.add_subparsers(dest="mode", required=True)
@@ -42,6 +60,7 @@ def main():
         except sqlite3.OperationalError as exc:
             parser.error(f"Cannot acquire runner lock: {exc}")
         sock.bind(("127.0.0.1", args.port))
+        print(f"http://127.0.0.1:{sock.getsockname()[1]}/mcp", flush=True)
         board = Board(root / "state.db")
         board.recover()
         stop = threading.Event()
@@ -49,7 +68,7 @@ def main():
         thread.start()
         try:
             app = application(board, projects, token)
-            uvicorn.Server(uvicorn.Config(app, access_log=False)).run(sockets=[sock])
+            RunnerServer(app, stop, thread).run(sockets=[sock])
         finally:
             stop.set()
             thread.join()

@@ -3,7 +3,6 @@ import json
 import os
 from pathlib import Path
 import secrets
-import socket
 import subprocess
 import sys
 import tempfile
@@ -56,16 +55,18 @@ class TransportTests(unittest.IsolatedAsyncioTestCase):
             config = root / "factory.toml"
             config.write_text(f'[projects.demo]\nrepo="repo"\ncoder={argv("coder")}\n'
                               f'reviewer={argv("reviewer")}\nchecks=[{argv("check")}]\n', encoding="utf-8")
-            with socket.socket() as sock:
-                sock.bind(("127.0.0.1", 0))
-                port = sock.getsockname()[1]
             token = secrets.token_hex(32)
             env = dict(os.environ, FACTORY_TOKEN=token)
-            url = f"http://127.0.0.1:{port}/mcp"
-            with subprocess.Popen([sys.executable, ENTRY, "serve", "--config", str(config),
-                                   "--state", str(root / "state"), "--port", str(port)],
-                                  env=env, stdout=subprocess.DEVNULL) as runner:
+            argv_server = [sys.executable, ENTRY, "serve", "--config", str(config),
+                           "--state", str(root / "state"), "--port", "0"]
+            with subprocess.Popen(argv_server, env=env, stdout=subprocess.PIPE, text=True) as runner:
                 try:
+                    url = runner.stdout.readline().strip()
+                    self.assertTrue(url.startswith("http://127.0.0.1:"), url)
+                    second = await asyncio.to_thread(subprocess.run, argv_server, env=env,
+                                                     capture_output=True, text=True, timeout=15)
+                    self.assertNotEqual(second.returncode, 0)
+                    self.assertIn("runner lock", second.stderr)
                     async with httpx.AsyncClient(trust_env=False) as http:
                         for _ in range(150):
                             self.assertIsNone(runner.poll(), "runner exited during startup")
@@ -73,7 +74,7 @@ class TransportTests(unittest.IsolatedAsyncioTestCase):
                                 response = await http.get(url)
                                 self.assertEqual(response.status_code, 401)
                                 break
-                            except httpx.ConnectError:
+                            except (httpx.ConnectError, httpx.ConnectTimeout):
                                 await asyncio.sleep(.1)
                         else:
                             self.fail("runner did not listen")
@@ -104,6 +105,15 @@ class TransportTests(unittest.IsolatedAsyncioTestCase):
                                                           cwd=repo, text=True)
                         self.assertEqual(content, "hello")
                         self.assertFalse((repo / "greeting.txt").exists())
+                        tree = root / "state" / "worktrees" / ticket
+                        for _ in range(50):
+                            if not tree.exists():
+                                break
+                            await asyncio.sleep(.1)
+                        self.assertFalse(tree.exists())
+                        # Exercise the new MCP method across the same normal interface.
+                        invalid_retry = await remote.call_tool("factory_retry", {"ticket": ticket, "attempt": 1})
+                        self.assertTrue(invalid_retry.isError)
                 finally:
                     runner.terminate()
                     runner.wait(timeout=15)
@@ -116,6 +126,8 @@ role = sys.argv[1]
 prompt = sys.stdin.read()
 if role == "coder":
     assert prompt.startswith("FACTORY_V2_CODER. ")
+    if "capitalization" in prompt:
+        assert "Round 1 (checking)" in prompt and "Round 2 (reviewing)" in prompt
     p = Path("greeting.txt")
     p.write_text("hello" if "capitalization" in prompt else ("HELLO" if p.exists() else "missing"))
     subprocess.run(["git", "add", "greeting.txt"], check=True)

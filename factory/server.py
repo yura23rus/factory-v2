@@ -12,12 +12,12 @@ from mcp.server.lowlevel import Server
 from mcp.server.stdio import stdio_server
 from starlette.responses import Response
 
+PM_INSTRUCTIONS = ("Derive criteria from the user's goal. Submit once per goal using a stable request_key. "
+                   "Wait once or twice. If still running, return the ticket ID; report progress on request. "
+                   "On completion report the branch, SHA and evidence, or the blocking reason.")
 
 def application(board, projects, token):
-    api = FastMCP("Development Factory", stateless_http=True, json_response=True,
-                  instructions="Derive criteria from the user's goal. Submit once per goal. "
-                  "Use a stable request_key across retries. Call factory_wait until terminal is true "
-                  "and report the resulting branch, SHA and evidence, or the blocking reason.")
+    api = FastMCP("Development Factory", stateless_http=True, json_response=True, instructions=PM_INSTRUCTIONS)
 
     @api.tool()
     def factory_projects() -> list[str]:
@@ -25,13 +25,14 @@ def application(board, projects, token):
         return sorted(projects)
 
     @api.tool()
-    def factory_submit(goal: str, criteria: list[str], request_key: str, project: str = "") -> dict[str, Any]:
+    def factory_submit(goal: str, criteria: list[str], request_key: str, project: str = "",
+                       priority: int = 0, planning: bool = False) -> dict[str, Any]:
         """Queue a goal with observable acceptance criteria. Omit project for a single project."""
         if not project and len(projects) == 1:
             project = next(iter(projects))
         if project not in projects:
             raise ValueError("Select an alias from factory_projects")
-        return board.submit(project, goal, criteria, request_key)
+        return board.submit(project, goal, criteria, request_key, priority, planning)
 
     @api.tool()
     def factory_status(ticket: str) -> dict[str, Any]:
@@ -40,7 +41,7 @@ def application(board, projects, token):
 
     @api.tool()
     async def factory_wait(ticket: str, seconds: int = 15) -> dict[str, Any]:
-        """Wait up to 20 seconds for completion. Call again if terminal is false."""
+        """Wait up to 20 seconds. Return the ticket ID to the owner if two waits are insufficient."""
         if not 0 <= seconds <= 20:
             raise ValueError("seconds must be between 0 and 20")
         for remaining in range(seconds, -1, -1):
@@ -52,9 +53,13 @@ def application(board, projects, token):
 
     @api.tool()
     def factory_withdraw(ticket: str) -> dict[str, Any]:
-        """Withdraw a ticket while it is still queued."""
-        board.transition(ticket, "queued", "withdrawn", "Withdrawn by client")
-        return board.status(ticket)
+        """Withdraw a queued, blocked or stalled ticket."""
+        return board.withdraw(ticket)
+
+    @api.tool()
+    def factory_retry(ticket: str, attempt: int, note: str = "") -> dict[str, Any]:
+        """After inspecting a stopped attempt, queue a fresh attempt. Use attempt from factory_status."""
+        return board.retry(ticket, attempt, note)
 
     @api.tool()
     def factory_digest() -> list[dict]:
@@ -91,9 +96,7 @@ async def connect(url, token):
 
 async def bridge(url, token):
     async with connect(url, token) as upstream:
-        server = Server("Development Factory", instructions=(
-            "Derive criteria from the user's goal. Submit with a stable request_key. "
-            "Call factory_wait until terminal, then report the evidence or blocker."))
+        server = Server("Development Factory", instructions=PM_INSTRUCTIONS)
 
         @server.list_tools()
         async def list_tools():
