@@ -17,14 +17,14 @@ class CapacityTests(unittest.TestCase):
     @patch("factory.capacity.shutil.disk_usage")
     @patch("factory.capacity.available_mib")
     def test_thresholds_and_maintenance(self, memory, disk):
-        disk.return_value.free = 6144 * 1024**2
-        memory.return_value = 2560
-        self.assertTrue(capacity(self.root, 2560, 6144)["ready"])
-        self.assertEqual(capacity(self.root, 2561, 6145)["reasons"], ["memory", "disk"])
+        disk.return_value.free = 2048 * 1024**2
+        memory.return_value = 820
+        self.assertTrue(capacity(self.root, 820, 2048)["ready"])
+        self.assertEqual(capacity(self.root, 821, 2049)["reasons"], ["memory", "disk"])
         (self.root / "pause").touch()
-        self.assertEqual(capacity(self.root, 2560, 6144)["reasons"], ["maintenance"])
+        self.assertEqual(capacity(self.root, 820, 2048)["reasons"], ["maintenance"])
         memory.side_effect = OSError()
-        self.assertIn("measurement_unavailable", capacity(self.root, 2560, 6144)["reasons"])
+        self.assertIn("measurement_unavailable", capacity(self.root, 820, 2048)["reasons"])
 
     def test_linux_available_memory(self):
         with patch.object(Path, "read_text", return_value="MemFree: 32 kB\nMemAvailable: 3145728 kB\n"):

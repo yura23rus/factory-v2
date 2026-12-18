@@ -7,7 +7,7 @@ Type=simple
 WorkingDirectory=%h/.local/share/factory-dev/current
 EnvironmentFile=%h/.local/share/factory-dev/runner.env
 Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
-ExecStart=%h/.local/share/factory-dev/venv/bin/python -B factory_main.py serve --config %h/.local/share/factory-dev/factory.toml --state %h/.local/share/factory-dev/state --port 18766 --min-memory-mib 2560 --min-disk-mib 6144
+ExecStart=%h/.local/share/factory-dev/venv/bin/python -B factory_main.py serve --config %h/.local/share/factory-dev/factory.toml --state %h/.local/share/factory-dev/state --port 18766 --min-memory-mib 820 --min-disk-mib 2048
 Restart=on-failure
 RestartSec=10
 TimeoutStopSec=30

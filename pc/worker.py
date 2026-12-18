@@ -113,10 +113,11 @@ for name,text in json.load(sys.stdin).items():
     p.parent.mkdir(parents=True,exist_ok=True)
     p.write_bytes(text.encode())
 sys.stdin.close()
-if sys.argv[1]=='build':
+if sys.argv[1] in ('build','verify'):
     ok=compileall.compile_dir('.',quiet=1)
     print('Python bytecode build:', 'OK' if ok else 'FAILED')
-    sys.exit(0 if ok else 1)
+    if not ok or sys.argv[1]=='build':
+        sys.exit(0 if ok else 1)
 sys.path.insert(0,os.getcwd())
 suite=unittest.defaultTestLoader.discover('tests' if Path('tests').is_dir() else '.')
 if suite.countTestCases()==0:
@@ -125,7 +126,7 @@ sys.exit(0 if unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful() el
 """
 
 
-def ensure_docker():
+def check_resources():
     if os.name == "nt":
         mem = (ctypes.c_ulonglong * 8)()
         mem[0] = ctypes.sizeof(mem)
@@ -134,16 +135,22 @@ def ensure_docker():
     free = shutil.disk_usage(ROOT).free
     if free < 8 * 1024**3:
         raise ValueError("Less than 8 GiB disk space available")
+
+
+def ensure_docker():
+    check_resources()
     if subprocess.run(DOCKER + ["info"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                       creationflags=FLAGS, timeout=20).returncode:
         subprocess.run([DOCKER[0], "desktop", "start", "--timeout", "90"], check=True,
                        capture_output=True, creationflags=FLAGS, timeout=100)
+    check_resources()
 
 
-def container(files, action):
+def container(files, action, *, prepared=False):
     if not any(n.endswith(".py") for n in files):
         raise ValueError("No Python code")
-    ensure_docker()
+    if not prepared:
+        ensure_docker()
     label = "factory-pc-" + uuid.uuid4().hex
     args = DOCKER + ["run", "--pull=never", "--rm", "-i", "--name", label,
                      "--network=none", "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges",
@@ -178,9 +185,38 @@ def container(files, action):
         return dict(ok=code == 0, exit_code=code, output=output.decode("utf-8", "replace"))
 
 
+def manifest_sha(files):
+    return hashlib.sha256(json.dumps(files, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+
+
+def routed(task):
+    # A Git snapshot is never written to the user's checkout, even temporarily.
+    files = task["files"]
+    if not 0 < len(files) <= 500 or sum(len(s.encode()) for s in files.values()) > 8 * 1024**2:
+        raise ValueError("Snapshot size limit")
+    for path in files:
+        parts = path.split("/")
+        if (len(path) > 180 or len(parts) > 10 or not all(map(valid_name, parts))
+                or Path(path).suffix.lower() not in {".py", ".md", ".txt", ".json", ".toml", ".csv"}):
+            raise ValueError("Rejected snapshot path")
+    if task["digest"] != manifest_sha(files) or not re.fullmatch("[0-9a-f]{40,64}", task["sha"]):
+        raise ValueError("Wrong snapshot revision")
+    receipt = dict(sha=task["sha"], digest=task["digest"], executor="pc")
+    try:
+        ensure_docker()
+        subprocess.run(DOCKER + ["image", "inspect", IMAGE], check=True, timeout=15,
+                       capture_output=True, creationflags=FLAGS)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        # Only a refusal BEFORE creating a container can be retried on the VPS.
+        return dict(receipt, ok=False, declined=True)
+    return dict(receipt, **container(files, "verify", prepared=True))
+
+
 def perform(task, allowed):
     root = project_root(task["project"], allowed)
     action = task["action"]
+    if action == "verify":
+        return routed(task)
     if action in ("list", "build", "test"):
         files = snapshot(root)
         if action == "list":
@@ -225,7 +261,12 @@ def once():
     if PENDING.exists():
         finish()
         return
-    task = exchange(config["host"], dict(projects=projects))
+    try:
+        check_resources()
+        ready = True
+    except (OSError, ValueError):
+        ready = False
+    task = exchange(config["host"], dict(projects=projects, snapshot_v1=ready))
     if not task:
         return
     try:
