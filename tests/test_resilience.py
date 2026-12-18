@@ -10,6 +10,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from factory.board import Board
+from factory.delivery import Delivery, policy
 from factory.process import RunnerStopped, run
 from factory.review import parse_report
 from factory.worker import execute, load_projects, work
@@ -158,13 +159,73 @@ class ExecutionTests(unittest.TestCase):
 
     def test_load_invalid_config(self):
         path = self.root / "config.toml"
-        for field in ('reviewer=["a"]', 'agent_env=["FACTORY_TOKEN"]', 'rounds=0', 'minutes=-1'):
+        for field in ('reviewer=["a"]', 'agent_env=["FACTORY_TOKEN"]', 'agent_env=["GH_TOKEN"]',
+                      'delivery="unknown"', 'delivery="local"', 'rounds=0', 'minutes=-1'):
             with self.subTest(field=field):
                 reviewer = '' if field.startswith("reviewer") else 'reviewer=["b"]\n'
                 path.write_text('[projects.p]\nrepo="repo"\ncoder=["a"]\nchecks=[["c"]]\n' +
                                 reviewer + field, encoding="utf-8")
                 with self.assertRaises(ValueError):
                     load_projects(path)
+
+    def deliver(self, mode, agent="ok"):
+        project = dict(self.project(agent), delivery=mode, github_repo="sample/app")
+        delivery, target = policy(project)
+        job = self.board.submit("app", "Update example", ["value"], "delivery",
+                                delivery=delivery, target=target)
+        execute(self.board, self.board.claim(), project, self.root)
+        return self.board.status(job["id"])
+
+    def test_local_fast_forward(self):
+        status = self.deliver("local")
+        self.assertEqual(status["state"], "merged", status)
+        self.assertEqual(status["sha"], status["merge_sha"])
+        self.assertEqual(self.git("rev-parse", "main").strip(), status["sha"])
+        self.assertEqual((self.repo / "example").read_text(), "change")
+        self.assertEqual(self.git("status", "--porcelain"), "")
+        self.assertFalse((self.root / "worktrees" / status["id"]).exists())
+        self.assertIn("inspected diff", status["events"][-2]["detail"])
+        self.assertEqual(self.board.digest()[0]["merge_sha"], status["sha"])
+
+    def test_local_keeps_uncommitted_work(self):
+        base = self.git("rev-parse", "main")
+        (self.repo / "example").write_text("mine")
+        self.assertEqual(self.deliver("local")["state"], "blocked")
+        self.assertEqual((self.repo / "example").read_text(), "mine")
+        self.assertEqual(self.git("rev-parse", "main"), base)
+
+    def test_local_refuses_changed_policy_or_failed_review(self):
+        base = self.git("rev-parse", "main")
+        self.board.submit("app", "Goal", ["C"], "old")
+        old = self.board.claim()
+        execute(self.board, old, dict(self.project("ok"), delivery="local"), self.root)
+        self.assertEqual(self.board.status(old["id"])["state"], "blocked")
+        self.assertEqual(self.deliver("local", "wrong")["state"], "blocked")
+        self.assertEqual(self.git("rev-parse", "main"), base)
+
+    def test_pr_push_and_preserve_link_on_rejection(self):
+        remote = self.root / "remote.git"
+        self.git("clone", "--no-hardlinks", "--bare", ".", str(remote))
+        old = self.git("rev-parse", "main").strip()
+        def fake_api(delivery, path, method="GET", body=None):
+            if path.startswith("?"):
+                return []
+            if method == "PUT":
+                raise RuntimeError("HTTP 409")
+            sha = self.git("--git-dir=" + str(remote), "rev-parse", delivery.branch).strip()
+            refs = {"repo": {"full_name":"sample/app"}}
+            return dict(number=19, state="open", draft=False,
+                        head=dict(refs, ref=delivery.branch, sha=sha),
+                        base=dict(refs, ref="main", sha=old))
+        with patch.object(Delivery, "origin", return_value=(str(remote), str(remote))), \
+                patch.object(Delivery, "api", fake_api):
+            status = self.deliver("github-merge")
+        self.assertEqual(status["state"], "blocked", status)
+        self.assertEqual(status["pr_url"], "https://github.com/sample/app/pull/19", status)
+        self.assertIsNone(status["merge_sha"])
+        self.assertEqual(self.git("rev-parse", "main").strip(), old)
+        retried = self.board.retry(status["id"], 1)
+        self.assertIsNone(retried["pr_url"])
 
 
 class ProcessTests(unittest.TestCase):

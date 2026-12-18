@@ -40,6 +40,12 @@ class StateTests(unittest.TestCase):
 
 class TransportTests(unittest.IsolatedAsyncioTestCase):
     async def test_one_queue_two_clients_and_independent_review(self):
+        await self.exercise_delivery(False)
+
+    async def test_mcp_local_delivery(self):
+        await self.exercise_delivery(True)
+
+    async def exercise_delivery(self, merge):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             repo = root / "repo"
@@ -53,7 +59,8 @@ class TransportTests(unittest.IsolatedAsyncioTestCase):
             def argv(role):
                 return json.dumps([sys.executable, str(agent), role])
             config = root / "factory.toml"
-            config.write_text(f'[projects.demo]\nrepo="repo"\ncoder={argv("coder")}\n'
+            delivery = 'base="main"\ndelivery="local"\n' if merge else ""
+            config.write_text(f'[projects.demo]\n{delivery}repo="repo"\ncoder={argv("coder")}\n'
                               f'reviewer={argv("reviewer")}\nchecks=[{argv("check")}]\n', encoding="utf-8")
             token = secrets.token_hex(32)
             env = dict(os.environ, FACTORY_TOKEN=token)
@@ -97,14 +104,23 @@ class TransportTests(unittest.IsolatedAsyncioTestCase):
                         result = await remote.call_tool("factory_wait", {"ticket": ticket, "seconds": 20})
                         self.assertTrue(result.structuredContent["terminal"])
                         status = result.structuredContent["ticket"]
-                        self.assertEqual(status["state"], "verified", status)
+                        self.assertEqual(status["state"], "merged" if merge else "verified", status)
+                        self.assertEqual(status["delivery"], "local" if merge else "verify")
                         self.assertEqual([e["state"] for e in status["events"]],
                                          ["queued", "coding", "checking", "coding", "checking", "reviewing",
-                                          "coding", "checking", "reviewing", "verified"])
+                                          "coding", "checking", "reviewing"] +
+                                         (["publishing", "merged"] if merge else ["verified"]))
                         content = subprocess.check_output(["git", "show", status["sha"] + ":greeting.txt"],
                                                           cwd=repo, text=True)
                         self.assertEqual(content, "hello")
-                        self.assertFalse((repo / "greeting.txt").exists())
+                        if merge:
+                            self.assertEqual(status["target"], "main")
+                            self.assertEqual(status["merge_sha"], status["sha"])
+                            self.assertEqual((repo / "greeting.txt").read_text(), "hello")
+                            self.assertEqual(subprocess.check_output(["git", "rev-parse", "main"],
+                                                                     cwd=repo, text=True).strip(), status["sha"])
+                        else:
+                            self.assertFalse((repo / "greeting.txt").exists())
                         tree = root / "state" / "worktrees" / ticket
                         for _ in range(50):
                             if not tree.exists():

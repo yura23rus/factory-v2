@@ -68,6 +68,10 @@ def main():
             lock.execute("BEGIN EXCLUSIVE")
         except sqlite3.OperationalError as exc:
             parser.error(f"Cannot acquire runner lock: {exc}")
+        # A recently closed MCP connection may still be in TIME_WAIT on Linux.
+        # Windows gives SO_REUSEADDR different, non-exclusive semantics.
+        if os.name == "posix":
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         sock.bind(("127.0.0.1", args.port))
         print(f"http://127.0.0.1:{sock.getsockname()[1]}/mcp", flush=True)
         board = Board(root / "state.db")

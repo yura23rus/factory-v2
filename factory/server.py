@@ -12,9 +12,13 @@ from mcp.server.lowlevel import Server
 from mcp.server.stdio import stdio_server
 from starlette.responses import Response
 
+from .board import TERMINAL
+from .delivery import policy
+
 PM_INSTRUCTIONS = ("Derive criteria from the user's goal. Submit once per goal using a stable request_key. "
                    "Wait once or twice. If still running, return the ticket ID; report progress on request. "
-                   "On completion report the branch, SHA and evidence, or the blocking reason.")
+                   "Report the branch, reviewed SHA, evidence, PR URL and merge SHA if available. "
+                   "Only merged confirms a merge. For blocked or stalled report the reason.")
 
 def application(board, projects, token, gate=None):
     api = FastMCP("Development Factory", stateless_http=True, json_response=True, instructions=PM_INSTRUCTIONS)
@@ -38,7 +42,9 @@ def application(board, projects, token, gate=None):
             project = next(iter(projects))
         if project not in projects:
             raise ValueError("Select an alias from factory_projects")
-        return board.submit(project, goal, criteria, request_key, priority, planning)
+        delivery, target = policy(projects[project])
+        return board.submit(project, goal, criteria, request_key, priority, planning,
+                            delivery=delivery, target=target)
 
     @api.tool()
     def factory_status(ticket: str) -> dict[str, Any]:
@@ -52,7 +58,7 @@ def application(board, projects, token, gate=None):
             raise ValueError("seconds must be between 0 and 20")
         for remaining in range(seconds, -1, -1):
             status = board.status(ticket)
-            terminal = status["state"] in {"verified", "stalled", "blocked", "withdrawn"}
+            terminal = status["state"] in TERMINAL
             if terminal or remaining == 0:
                 return {"terminal": terminal, "ticket": status}
             await asyncio.sleep(1)

@@ -49,7 +49,10 @@ def health():
         headers={"Authorization": "Bearer " + token, "Content-Type": "application/json",
                  "Accept": "application/json, text/event-stream"})
     client = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    for _ in range(40):
+    # Older releases did not set SO_REUSEADDR. Allow one TIME_WAIT cycle
+    # plus a systemd restart before deciding a switch or rollback failed.
+    deadline = time.monotonic() + 90
+    while time.monotonic() < deadline:
         try:
             with client.open(request, timeout=2) as reply:
                 tools = {item["name"] for item in json.load(reply)["result"]["tools"]}
@@ -126,7 +129,7 @@ def deploy(release, payload, install):
             time.sleep(3)
             db = sqlite3.connect((state / "state.db").as_uri() + "?mode=ro", uri=True)
             busy = db.execute("SELECT id FROM tickets WHERE state IN "
-                              "('planning','coding','checking','reviewing') LIMIT 1").fetchone()
+                              "('planning','coding','checking','reviewing','publishing') LIMIT 1").fetchone()
             db.close()
             if busy:
                 raise RuntimeError("DEV still running ticket " + busy[0])

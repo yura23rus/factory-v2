@@ -5,6 +5,11 @@
 # [projects.app]
 # repo = "/absolute/path/to/local/git-repo"
 # base = "main"
+# verify сохраняет ветку. local обновляет чистую локальную main.
+# github-pr создаёт черновик. github-merge создаёт PR и запрашивает слияние.
+# delivery = "verify"
+# Для двух режимов GitHub укажите также точный адрес назначения.
+# github_repo = "owner/repository"
 # coder = ["hermes", "-p", "coder_agent", "-z", "Follow the mode and brief supplied on stdin."]
 # reviewer = ["hermes", "-p", "pr-reviewer", "-z", "FACTORY_V2_REVIEW. Review the brief, SHA and diff supplied on stdin. Return only the requested JSON."]
 # checks = [["python", "-m", "unittest", "discover", "-s", "tests"]]
