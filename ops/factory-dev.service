@@ -1,0 +1,25 @@
+[Unit]
+Description=Factory DEV (independent development runner)
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/.local/share/factory-dev/current
+EnvironmentFile=%h/.local/share/factory-dev/runner.env
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=%h/.local/share/factory-dev/venv/bin/python -B factory_main.py serve --config %h/.local/share/factory-dev/factory.toml --state %h/.local/share/factory-dev/state --port 18766 --min-memory-mib 2560 --min-disk-mib 6144
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=30
+UMask=0077
+Nice=10
+CPUWeight=20
+CPUQuota=100%
+MemoryHigh=768M
+MemoryMax=1G
+MemorySwapMax=64M
+TasksMax=192
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target

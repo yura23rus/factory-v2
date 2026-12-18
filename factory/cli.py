@@ -5,11 +5,13 @@ import socket
 import sqlite3
 import threading
 from contextlib import closing
+from functools import partial
 from pathlib import Path
 
 import uvicorn
 
 from .board import Board
+from .capacity import capacity
 from .server import application, bridge
 from .worker import load_projects, work
 
@@ -39,6 +41,8 @@ def main():
     serve.add_argument("--config", type=Path, required=True)
     serve.add_argument("--state", type=Path, required=True)
     serve.add_argument("--port", type=int, default=8765)
+    serve.add_argument("--min-memory-mib", type=int, default=0, help="Minimum Linux MemAvailable to start work")
+    serve.add_argument("--min-disk-mib", type=int, default=0, help="Minimum free space on the state volume")
     stdio = modes.add_parser("stdio")
     stdio.add_argument("--url", default="http://127.0.0.1:8765/mcp")
     args = parser.parse_args()
@@ -50,6 +54,11 @@ def main():
         return
     projects = load_projects(args.config.resolve())
     root = args.state.resolve()
+    if min(args.min_memory_mib, args.min_disk_mib) < 0:
+        parser.error("Resource thresholds cannot be negative")
+    gate = None
+    if args.min_memory_mib or args.min_disk_mib:
+        gate = partial(capacity, root, args.min_memory_mib, args.min_disk_mib)
     if any(root.is_relative_to(project["repo"]) for project in projects.values()):
         parser.error("The state directory must be outside every target repository")
     root.mkdir(parents=True, exist_ok=True)
@@ -64,10 +73,10 @@ def main():
         board = Board(root / "state.db")
         board.recover()
         stop = threading.Event()
-        thread = threading.Thread(target=work, args=(board, projects, root, stop))
+        thread = threading.Thread(target=work, args=(board, projects, root, stop, gate))
         thread.start()
         try:
-            app = application(board, projects, token)
+            app = application(board, projects, token, gate)
             RunnerServer(app, stop, thread).run(sockets=[sock])
         finally:
             stop.set()

@@ -140,16 +140,19 @@ def execute(board, job, project, root, stop=None):
                 logger.warning("Verified branch retained; inspect worktree %s for cleanup", tree, exc_info=True)
 
 
-def work(board, projects, root, stop):
+def work(board, projects, root, stop, gate=None):
     needs_recovery = False
     while not stop.is_set():
         try:
             if needs_recovery:
                 board.recover("Worker interrupted. Inspect the worktree before retrying.")
                 needs_recovery = False
+            if gate is not None and not gate()["ready"]:
+                stop.wait(10)
+                continue
             job = board.claim()
             if job is None:
-                stop.wait(.25)
+                stop.wait(2 if gate is not None else .25)
             elif job["project"] not in projects:
                 board.transition(job["id"], job["state"], "blocked", "Project is missing from runner config")
             else:

@@ -16,8 +16,14 @@ PM_INSTRUCTIONS = ("Derive criteria from the user's goal. Submit once per goal u
                    "Wait once or twice. If still running, return the ticket ID; report progress on request. "
                    "On completion report the branch, SHA and evidence, or the blocking reason.")
 
-def application(board, projects, token):
+def application(board, projects, token, gate=None):
     api = FastMCP("Development Factory", stateless_http=True, json_response=True, instructions=PM_INSTRUCTIONS)
+
+    if gate is not None:
+        @api.tool()
+        def factory_capacity() -> dict[str, Any]:
+            """Check host resource thresholds and reasons why queued work must wait."""
+            return gate()
 
     @api.tool()
     def factory_projects() -> list[str]:
