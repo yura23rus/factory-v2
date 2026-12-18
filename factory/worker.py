@@ -4,6 +4,8 @@ import time
 import tomllib
 from pathlib import PurePosixPath
 
+from .board import SUCCESS
+from .delivery import Delivery, policy
 from .process import RunnerStopped, run
 from .review import review_revision
 
@@ -14,6 +16,7 @@ def load_projects(path):
     with path.open("rb") as stream:
         projects = tomllib.load(stream).get("projects", {})
     for name, project in projects.items():
+        policy(project)
         repo = (path.parent / project["repo"]).resolve(strict=True)
         project["repo"] = repo
         if not (repo / ".git").exists():
@@ -26,7 +29,8 @@ def load_projects(path):
         if project["coder"] == project["reviewer"]:
             raise ValueError(f"{name}: configure a separate reviewer")
         if not isinstance(project.get("agent_env", []), list) or not all(
-                isinstance(key, str) and key.upper() != "FACTORY_TOKEN" for key in project.get("agent_env", [])):
+                isinstance(key, str) and key.upper() not in {"FACTORY_TOKEN", "GITHUB_TOKEN", "GH_TOKEN"}
+                for key in project.get("agent_env", [])):
             raise ValueError(f"{name}: invalid agent environment allowlist")
         files = project.get("review_files", [])
         if not isinstance(files, list) or not all(isinstance(p, str) and p and
@@ -49,9 +53,9 @@ def execute(board, job, project, root, stop=None):
     plan = ""
     rounds = project.get("rounds", 3)
 
-    def move(to, detail, revision=None):
+    def move(to, detail, revision=None, merge_sha=None):
         nonlocal state
-        board.transition(ticket, state, to, detail, sha=revision)
+        board.transition(ticket, state, to, detail, sha=revision, merge_sha=merge_sha)
         state = to
 
     def command(argv, cwd, prompt="", allowed_env=(), **kwargs):
@@ -74,7 +78,8 @@ def execute(board, job, project, root, stop=None):
 
     try:
         tree.parent.mkdir(parents=True, exist_ok=True)
-        base = current_base()
+        delivery = Delivery(project, job, command)
+        base = delivery.prepare(current_base())
         command(["git", "worktree", "add", "-b", branch, str(tree), base], repo)
         brief = json.dumps({"goal": job["goal"], "criteria": job["criteria"]}, ensure_ascii=False)
         if state == "planning":
@@ -117,7 +122,17 @@ def execute(board, job, project, root, stop=None):
                     target = current_base()
                     merge = command(["git", "merge-tree", "--write-tree", target, sha], tree, check=False)
                     if merge.returncode == 0:
-                        move("verified", f"Clean merge with base {target}. Evidence: {feedback}", sha)
+                        evidence = f"Clean merge with base {target}. Evidence: {feedback}"
+                        if delivery.mode == "verify":
+                            move("verified", evidence, sha)
+                            return
+                        if target != comparison:
+                            raise ValueError("Base changed since the reviewed diff. Recheck before publishing.")
+                        ensure_revision(sha)
+                        move("publishing", evidence, sha)
+                        outcome, merged, detail = delivery.publish(
+                            sha, target, lambda url: board.record_pr(ticket, sha, url))
+                        move(outcome, detail, sha, merged)
                         return
                     if merge.returncode != 1:
                         raise RuntimeError(f"Git merge check failed: {merge.stderr}")
@@ -133,23 +148,26 @@ def execute(board, job, project, root, stop=None):
     except Exception as exc:
         move("blocked", str(exc)[:2000], sha)
     finally:
-        if state == "verified":
+        if state in SUCCESS:
             try:
                 run(["git", "worktree", "remove", str(tree)], repo, time.monotonic() + 10)
             except Exception:
                 logger.warning("Verified branch retained; inspect worktree %s for cleanup", tree, exc_info=True)
 
 
-def work(board, projects, root, stop):
+def work(board, projects, root, stop, gate=None):
     needs_recovery = False
     while not stop.is_set():
         try:
             if needs_recovery:
                 board.recover("Worker interrupted. Inspect the worktree before retrying.")
                 needs_recovery = False
+            if gate is not None and not gate()["ready"]:
+                stop.wait(10)
+                continue
             job = board.claim()
             if job is None:
-                stop.wait(.25)
+                stop.wait(2 if gate is not None else .25)
             elif job["project"] not in projects:
                 board.transition(job["id"], job["state"], "blocked", "Project is missing from runner config")
             else:

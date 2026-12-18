@@ -4,13 +4,16 @@ from contextlib import contextmanager, closing
 from uuid import uuid4
 
 
-ACTIVE = ("planning", "coding", "checking", "reviewing")
+ACTIVE = ("planning", "coding", "checking", "reviewing", "publishing")
+SUCCESS = {"verified", "pr_open", "merged"}
+TERMINAL = SUCCESS | {"blocked", "stalled", "withdrawn"}
 ALLOWED = {
     "queued": {"planning", "coding", "withdrawn"},
     "planning": {"coding", "blocked", "stalled"},
     "coding": {"checking", "blocked", "stalled"},
     "checking": {"reviewing", "coding", "blocked", "stalled"},
-    "reviewing": {"verified", "coding", "blocked", "stalled"},
+    "reviewing": {"verified", "publishing", "coding", "blocked", "stalled"},
+    "publishing": {"pr_open", "merged", "blocked", "stalled"},
 }
 
 
@@ -34,6 +37,10 @@ class Board:
                 for name, default in (("priority", 0), ("planning", 0), ("attempt", 1)):
                     if name not in columns:
                         db.execute(f"ALTER TABLE tickets ADD COLUMN {name} INTEGER NOT NULL DEFAULT {default}")
+                for name in ("delivery", "target", "pr_url", "merge_sha"):
+                    if name not in columns:
+                        default = " NOT NULL DEFAULT 'verify'" if name == "delivery" else ""
+                        db.execute(f"ALTER TABLE tickets ADD COLUMN {name} TEXT{default}")
 
     @contextmanager
     def transaction(self, write=False):
@@ -43,7 +50,8 @@ class Board:
                 db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
                 yield db
 
-    def submit(self, project, goal, criteria, request_key, priority=0, planning=False):
+    def submit(self, project, goal, criteria, request_key, priority=0, planning=False,
+               *, delivery="verify", target=None):
         if not -100 <= priority <= 100:
             raise ValueError("priority must be between -100 and 100")
         if not goal.strip() or not request_key.strip() or not criteria or not all(c.strip() for c in criteria):
@@ -58,9 +66,9 @@ class Board:
                 ticket = existing["id"]
             else:
                 ticket = uuid4().hex
-                db.execute("""INSERT INTO tickets(id,request_key,project,goal,criteria,state,priority,planning)
-                              VALUES(?,?,?,?,?,'queued',?,?)""",
-                           (ticket, request_key, project, goal, encoded, priority, planning))
+                db.execute("""INSERT INTO tickets(id,request_key,project,goal,criteria,state,priority,planning,delivery,target)
+                              VALUES(?,?,?,?,?,'queued',?,?,?,?)""",
+                           (ticket, request_key, project, goal, encoded, priority, planning, delivery, target))
                 self.event(db, ticket, "queued", "Brief recorded")
         return self.status(ticket)
 
@@ -68,15 +76,23 @@ class Board:
     def event(db, ticket, state, detail):
         db.execute("INSERT INTO events(ticket,state,detail) VALUES(?,?,?)", (ticket, state, detail))
 
-    def transition(self, ticket, previous, state, detail, *, sha=None, branch=None):
+    def transition(self, ticket, previous, state, detail, *, sha=None, branch=None, merge_sha=None):
         if state not in ALLOWED.get(previous, set()):
             raise ValueError("Invalid transition")
         with self.transaction(True) as db:
-            row = db.execute("""UPDATE tickets SET state=?,sha=?,branch=COALESCE(?,branch)
-                                WHERE id=? AND state=?""", (state, sha, branch, ticket, previous))
+            row = db.execute("""UPDATE tickets SET state=?,sha=?,branch=COALESCE(?,branch),merge_sha=?
+                                WHERE id=? AND state=?""", (state, sha, branch, merge_sha, ticket, previous))
             if row.rowcount != 1:
                 raise ValueError("Ticket has moved or does not exist")
             self.event(db, ticket, state, detail)
+
+    def record_pr(self, ticket, sha, url):
+        with self.transaction(True) as db:
+            row = db.execute("""UPDATE tickets SET pr_url=? WHERE id=? AND sha=? AND state='publishing'
+                                AND (pr_url IS NULL OR pr_url=?)""", (url, ticket, sha, url))
+            if row.rowcount != 1:
+                raise ValueError("Unexpected PR or ticket revision")
+            self.event(db, ticket, "publishing", f"PR for {sha}: {url}")
 
     def claim(self):
         with self.transaction(True) as db:
@@ -94,7 +110,8 @@ class Board:
 
     def retry(self, ticket, attempt, note=""):
         with self.transaction(True) as db:
-            row = db.execute("""UPDATE tickets SET state='queued',attempt=attempt+1,sha=NULL,branch=NULL
+            row = db.execute("""UPDATE tickets SET state='queued',attempt=attempt+1,sha=NULL,branch=NULL,
+                                pr_url=NULL,merge_sha=NULL
                                 WHERE id=? AND attempt=? AND state IN ('blocked','stalled')""", (ticket, attempt))
             if row.rowcount != 1:
                 raise ValueError("Retry requires the current blocked or stalled attempt")
@@ -112,9 +129,11 @@ class Board:
 
     def recover(self, reason="Runner restarted. Inspect previous work before retrying."):
         with self.transaction(True) as db:
-            for row in db.execute("SELECT id FROM tickets WHERE state IN (?,?,?,?)", ACTIVE).fetchall():
+            marks = ",".join("?" for _ in ACTIVE)
+            for row in db.execute(f"SELECT id,state FROM tickets WHERE state IN ({marks})", ACTIVE).fetchall():
                 db.execute("UPDATE tickets SET state='stalled' WHERE id=?", (row["id"],))
-                self.event(db, row["id"], "stalled", reason)
+                note = " Confirm the base branch and any remote PR before retrying." if row["state"] == "publishing" else ""
+                self.event(db, row["id"], "stalled", reason + note)
 
     def status(self, ticket):
         with self.transaction() as db:
@@ -130,4 +149,5 @@ class Board:
     def digest(self):
         with self.transaction() as db:
             return [dict(row) for row in db.execute(
-                "SELECT id,project,goal,state,branch,sha,priority,attempt FROM tickets ORDER BY rowid DESC LIMIT 50")]
+                "SELECT id,project,goal,state,branch,sha,priority,attempt,delivery,target,pr_url,merge_sha "
+                "FROM tickets ORDER BY rowid DESC LIMIT 50")]
