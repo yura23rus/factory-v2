@@ -1,7 +1,7 @@
 import asyncio
 import hmac
 from contextlib import asynccontextmanager
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import urlsplit
 
 import httpx
@@ -14,6 +14,7 @@ from starlette.responses import Response
 
 from .board import TERMINAL
 from .delivery import policy
+from .design import design_reason
 
 PM_INSTRUCTIONS = ("Derive criteria from the user's goal. Submit once per goal using a stable request_key. "
                    "Wait once or twice. If still running, return the ticket ID; report progress on request. "
@@ -21,7 +22,14 @@ PM_INSTRUCTIONS = ("Derive criteria from the user's goal. Submit once per goal u
                    "Only merged confirms a merge. For blocked or stalled report the reason.")
 
 def application(board, projects, token, gate=None):
-    api = FastMCP("Development Factory", stateless_http=True, json_response=True, instructions=PM_INSTRUCTIONS)
+    designers = sorted(name for name, cfg in projects.items() if cfg.get("designer"))
+    instructions = PM_INSTRUCTIONS
+    if designers:
+        instructions += (f" Projects with a UI designer: {', '.join(designers)}. "
+                         "For these projects infer whether the task needs user-visible design changes. "
+                         "Use design='required' for implicit UI work and 'skip' for backend-only work. "
+                         "Otherwise leave design='auto'. Include existing UI constraints in the brief.")
+    api = FastMCP("Development Factory", stateless_http=True, json_response=True, instructions=instructions)
 
     if gate is not None:
         @api.tool()
@@ -36,15 +44,22 @@ def application(board, projects, token, gate=None):
 
     @api.tool()
     def factory_submit(goal: str, criteria: list[str], request_key: str, project: str = "",
-                       priority: int = 0, planning: bool = False) -> dict[str, Any]:
-        """Queue a goal with observable acceptance criteria. Omit project for a single project."""
+                       priority: int = 0, planning: bool = False,
+                       design: Literal["auto", "required", "skip"] = "auto") -> dict[str, Any]:
+        """Queue a goal with observable criteria. Omit project for a single project.
+
+        auto detects UI work from the goal and criteria on designer-enabled projects.
+        For those projects use required for implicit user-facing layout or interaction
+        changes and skip for tasks explicitly leaving the UI unchanged.
+        """
         if not project and len(projects) == 1:
             project = next(iter(projects))
         if project not in projects:
             raise ValueError("Select an alias from factory_projects")
         delivery, target = policy(projects[project])
         return board.submit(project, goal, criteria, request_key, priority, planning,
-                            delivery=delivery, target=target)
+                            delivery=delivery, target=target,
+                            design_reason=design_reason(projects[project], goal, criteria, design))
 
     @api.tool()
     def factory_status(ticket: str) -> dict[str, Any]:

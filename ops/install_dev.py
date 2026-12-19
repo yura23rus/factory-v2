@@ -129,7 +129,7 @@ def deploy(release, payload, install):
             time.sleep(3)
             db = sqlite3.connect((state / "state.db").as_uri() + "?mode=ro", uri=True)
             busy = db.execute("SELECT id FROM tickets WHERE state IN "
-                              "('planning','coding','checking','reviewing','publishing') LIMIT 1").fetchone()
+                              "('designing','planning','coding','checking','reviewing','publishing') LIMIT 1").fetchone()
             db.close()
             if busy:
                 raise RuntimeError("DEV still running ticket " + busy[0])

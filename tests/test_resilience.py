@@ -159,7 +159,8 @@ class ExecutionTests(unittest.TestCase):
 
     def test_load_invalid_config(self):
         path = self.root / "config.toml"
-        for field in ('reviewer=["a"]', 'agent_env=["FACTORY_TOKEN"]', 'agent_env=["GH_TOKEN"]',
+        for field in ('reviewer=["a"]', 'designer=["a"]', 'designer=[]', 'designer="designer"',
+                      'agent_env=["FACTORY_TOKEN"]', 'agent_env=["GH_TOKEN"]',
                       'delivery="unknown"', 'delivery="local"', 'rounds=0', 'minutes=-1'):
             with self.subTest(field=field):
                 reviewer = '' if field.startswith("reviewer") else 'reviewer=["b"]\n'
@@ -167,6 +168,21 @@ class ExecutionTests(unittest.TestCase):
                                 reviewer + field, encoding="utf-8")
                 with self.assertRaises(ValueError):
                     load_projects(path)
+
+    def test_bad_design_stops_before_coding(self):
+        self.board.submit("app", "Design UI", ["works"], "ui", design_reason="UI in goal: UI")
+        job = self.board.claim()
+        cfg = self.project("ok")
+        cfg["designer"] = [sys.executable, "-c", "print('{}')"]
+        execute(self.board, job, cfg, self.root)
+        status = self.board.status(job["id"])
+        self.assertEqual([e["state"] for e in status["events"]], ["queued", "designing", "blocked"])
+        self.assertIn("Incomplete UI", status["events"][-1]["detail"])
+        self.assertEqual(self.git("rev-parse", job["branch"]), self.git("rev-parse", "main"))
+        self.board.retry(job["id"], 1)
+        self.assertEqual(self.board.claim()["state"], "designing")
+        self.board.recover()
+        self.assertEqual(self.board.status(job["id"])["state"], "stalled")
 
     def deliver(self, mode, agent="ok"):
         project = dict(self.project(agent), delivery=mode, github_repo="sample/app")

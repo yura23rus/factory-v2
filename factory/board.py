@@ -4,11 +4,12 @@ from contextlib import contextmanager, closing
 from uuid import uuid4
 
 
-ACTIVE = ("planning", "coding", "checking", "reviewing", "publishing")
+ACTIVE = ("designing", "planning", "coding", "checking", "reviewing", "publishing")
 SUCCESS = {"verified", "pr_open", "merged"}
 TERMINAL = SUCCESS | {"blocked", "stalled", "withdrawn"}
 ALLOWED = {
-    "queued": {"planning", "coding", "withdrawn"},
+    "queued": {"designing", "planning", "coding", "withdrawn"},
+    "designing": {"planning", "coding", "blocked", "stalled"},
     "planning": {"coding", "blocked", "stalled"},
     "coding": {"checking", "blocked", "stalled"},
     "checking": {"reviewing", "coding", "blocked", "stalled"},
@@ -37,7 +38,7 @@ class Board:
                 for name, default in (("priority", 0), ("planning", 0), ("attempt", 1)):
                     if name not in columns:
                         db.execute(f"ALTER TABLE tickets ADD COLUMN {name} INTEGER NOT NULL DEFAULT {default}")
-                for name in ("delivery", "target", "pr_url", "merge_sha"):
+                for name in ("delivery", "target", "pr_url", "merge_sha", "design_reason"):
                     if name not in columns:
                         default = " NOT NULL DEFAULT 'verify'" if name == "delivery" else ""
                         db.execute(f"ALTER TABLE tickets ADD COLUMN {name} TEXT{default}")
@@ -51,7 +52,7 @@ class Board:
                 yield db
 
     def submit(self, project, goal, criteria, request_key, priority=0, planning=False,
-               *, delivery="verify", target=None):
+               *, delivery="verify", target=None, design_reason=None):
         if not -100 <= priority <= 100:
             raise ValueError("priority must be between -100 and 100")
         if not goal.strip() or not request_key.strip() or not criteria or not all(c.strip() for c in criteria):
@@ -60,15 +61,15 @@ class Board:
         with self.transaction(True) as db:
             existing = db.execute("SELECT * FROM tickets WHERE request_key=?", (request_key,)).fetchone()
             if existing:
-                if (project, goal, encoded, priority, planning) != tuple(
-                        existing[k] for k in ("project", "goal", "criteria", "priority", "planning")):
+                if (project, goal, encoded, priority, planning, design_reason) != tuple(
+                        existing[k] for k in ("project", "goal", "criteria", "priority", "planning", "design_reason")):
                     raise ValueError("This request_key already identifies a different brief.")
                 ticket = existing["id"]
             else:
                 ticket = uuid4().hex
-                db.execute("""INSERT INTO tickets(id,request_key,project,goal,criteria,state,priority,planning,delivery,target)
-                              VALUES(?,?,?,?,?,'queued',?,?,?,?)""",
-                           (ticket, request_key, project, goal, encoded, priority, planning, delivery, target))
+                db.execute("""INSERT INTO tickets(id,request_key,project,goal,criteria,state,priority,planning,
+                              delivery,target,design_reason) VALUES(?,?,?,?,?,'queued',?,?,?,?,?)""",
+                           (ticket, request_key, project, goal, encoded, priority, planning, delivery, target, design_reason))
                 self.event(db, ticket, "queued", "Brief recorded")
         return self.status(ticket)
 
@@ -96,7 +97,7 @@ class Board:
 
     def claim(self):
         with self.transaction(True) as db:
-            row = db.execute("""SELECT id,attempt,planning FROM tickets WHERE state='queued'
+            row = db.execute("""SELECT id,attempt,planning,design_reason FROM tickets WHERE state='queued'
                                 ORDER BY priority DESC,rowid LIMIT 1""").fetchone()
             if row is None:
                 return None
@@ -104,8 +105,11 @@ class Board:
             suffix = "" if row["attempt"] == 1 else f"-r{row['attempt']}"
             branch = f"task/{ticket}{suffix}"
             state = "planning" if row["planning"] else "coding"
+            if row["design_reason"]:
+                state = "designing"
             db.execute("UPDATE tickets SET state=?,branch=? WHERE id=?", (state, branch, ticket))
-            self.event(db, ticket, state, f"Claimed attempt {row['attempt']} on {branch}")
+            self.event(db, ticket, state, f"Claimed attempt {row['attempt']} on {branch}" +
+                       (f". {row['design_reason']}" if row["design_reason"] else ""))
         return self.status(ticket)
 
     def retry(self, ticket, attempt, note=""):
@@ -149,5 +153,5 @@ class Board:
     def digest(self):
         with self.transaction() as db:
             return [dict(row) for row in db.execute(
-                "SELECT id,project,goal,state,branch,sha,priority,attempt,delivery,target,pr_url,merge_sha "
+                "SELECT id,project,goal,state,branch,sha,priority,attempt,delivery,target,pr_url,merge_sha,design_reason "
                 "FROM tickets ORDER BY rowid DESC LIMIT 50")]

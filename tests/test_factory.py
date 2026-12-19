@@ -45,7 +45,10 @@ class TransportTests(unittest.IsolatedAsyncioTestCase):
     async def test_mcp_local_delivery(self):
         await self.exercise_delivery(True)
 
-    async def exercise_delivery(self, merge):
+    async def test_mcp_automatic_designer_before_planning(self):
+        await self.exercise_delivery(True, ui=True)
+
+    async def exercise_delivery(self, merge, ui=False):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             repo = root / "repo"
@@ -60,6 +63,8 @@ class TransportTests(unittest.IsolatedAsyncioTestCase):
                 return json.dumps([sys.executable, str(agent), role])
             config = root / "factory.toml"
             delivery = 'base="main"\ndelivery="local"\n' if merge else ""
+            if merge:
+                delivery += f'designer={argv("designer")}\n'
             config.write_text(f'[projects.demo]\n{delivery}repo="repo"\ncoder={argv("coder")}\n'
                               f'reviewer={argv("reviewer")}\nchecks=[{argv("check")}]\n', encoding="utf-8")
             token = secrets.token_hex(32)
@@ -94,6 +99,8 @@ class TransportTests(unittest.IsolatedAsyncioTestCase):
                             self.assertEqual((await local.list_tools()).tools, (await remote.list_tools()).tools)
                             brief = dict(goal="Write the required greeting", criteria=["Greeting is hello"],
                                          request_key="one-order")
+                            if ui:
+                                brief.update(goal="Write the login screen greeting", planning=True)
                             created = await local.call_tool("factory_submit", brief)
                             self.assertFalse(created.isError, created.content)
                             ticket = created.structuredContent["id"]
@@ -106,8 +113,13 @@ class TransportTests(unittest.IsolatedAsyncioTestCase):
                         status = result.structuredContent["ticket"]
                         self.assertEqual(status["state"], "merged" if merge else "verified", status)
                         self.assertEqual(status["delivery"], "local" if merge else "verify")
+                        self.assertEqual(bool(status["design_reason"]), ui)
+                        if ui:
+                            self.assertIn("screen", status["design_reason"])
+                            self.assertIn("design marker", status["events"][2]["detail"])
                         self.assertEqual([e["state"] for e in status["events"]],
-                                         ["queued", "coding", "checking", "coding", "checking", "reviewing",
+                                         ["queued"] + (["designing", "planning"] if ui else []) +
+                                         ["coding", "checking", "coding", "checking", "reviewing",
                                           "coding", "checking", "reviewing"] +
                                          (["publishing", "merged"] if merge else ["verified"]))
                         content = subprocess.check_output(["git", "show", status["sha"] + ":greeting.txt"],
@@ -140,6 +152,16 @@ import json, re, subprocess, sys
 from pathlib import Path
 role = sys.argv[1]
 prompt = sys.stdin.read()
+if role == "designer":
+    assert prompt.startswith("FACTORY_V2_DESIGN.") and "login screen" in prompt
+    assert not Path(".git").exists()
+    print(json.dumps(dict(layout="design marker", states="idle", responsive="fluid", accessibility="label")))
+    sys.exit(0)
+if "login screen" in prompt:
+    assert "design marker" in prompt and "ui_design" in prompt
+if prompt.startswith("FACTORY_V2_PLAN"):
+    print("Implement greeting")
+    sys.exit(0)
 if role == "coder":
     assert prompt.startswith("FACTORY_V2_CODER. ")
     if "capitalization" in prompt:
