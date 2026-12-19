@@ -11,6 +11,8 @@
 # Для двух режимов GitHub укажите также точный адрес назначения.
 # github_repo = "owner/repository"
 # coder = ["hermes", "-p", "coder_agent", "-z", "Follow the mode and brief supplied on stdin."]
+# Необязательный этап перед кодером. Без designer автоматический выбор выключен.
+# designer = ["hermes", "-p", "ui_designer", "chat", "--in", ".", "--no-restore-cwd", "--oneshot", "-Q", "-t", "skills", "--max-turns", "6", "--query-file", "-"]
 # reviewer = ["hermes", "-p", "pr-reviewer", "-z", "FACTORY_V2_REVIEW. Review the brief, SHA and diff supplied on stdin. Return only the requested JSON."]
 # checks = [["python", "-m", "unittest", "discover", "-s", "tests"]]
 # Для переносимого проекта Python 3.12 без дополнительных зависимостей

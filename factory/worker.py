@@ -6,6 +6,7 @@ from pathlib import PurePosixPath
 
 from .board import SUCCESS
 from .delivery import Delivery, policy
+from .design import design_handoff
 from .process import RunnerStopped, run
 from .review import review_revision
 
@@ -21,13 +22,16 @@ def load_projects(path):
         project["repo"] = repo
         if not (repo / ".git").exists():
             raise ValueError(f"{name}: repo must be a Git working directory")
-        for key in ["coder", "reviewer", "checks"]:
+        roles = ["coder", "reviewer"]
+        if "designer" in project:
+            roles.append("designer")
+        for key in [*roles, "checks"]:
             commands = project[key] if key == "checks" else [project[key]]
             if not commands or not all(isinstance(cmd, list) and cmd and
                                        all(isinstance(v, str) and v for v in cmd) for cmd in commands):
                 raise ValueError(f"{name}: expected argument arrays in {key}")
-        if project["coder"] == project["reviewer"]:
-            raise ValueError(f"{name}: configure a separate reviewer")
+        if len({tuple(project[role]) for role in roles}) != len(roles):
+            raise ValueError(f"{name}: configure distinct commands for each agent")
         if not isinstance(project.get("agent_env", []), list) or not all(
                 isinstance(key, str) and key.upper() not in {"FACTORY_TOKEN", "GITHUB_TOKEN", "GH_TOKEN"}
                 for key in project.get("agent_env", [])):
@@ -81,7 +85,17 @@ def execute(board, job, project, root, stop=None):
         delivery = Delivery(project, job, command)
         base = delivery.prepare(current_base())
         command(["git", "worktree", "add", "-b", branch, str(tree), base], repo)
-        brief = json.dumps({"goal": job["goal"], "criteria": job["criteria"]}, ensure_ascii=False)
+        request = {"goal": job["goal"], "criteria": job["criteria"]}
+        brief = json.dumps(request, ensure_ascii=False)
+        if state == "designing":
+            if not project.get("designer"):
+                raise ValueError("Designer is no longer configured for this project")
+            handoff = design_handoff(command, project, brief)
+            ensure_revision(base)
+            request["ui_design"] = handoff
+            brief = json.dumps(request, ensure_ascii=False)
+            move("planning" if job["planning"] else "coding",
+                 "UI design: " + json.dumps(handoff, ensure_ascii=False))
         if state == "planning":
             plan = command(project["coder"], tree,
                            f"FACTORY_V2_PLAN. Read the brief and outline files, steps and tests. "
